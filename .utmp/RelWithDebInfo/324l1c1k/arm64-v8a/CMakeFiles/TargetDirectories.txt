@@ -1,0 +1,5 @@
+C:/Users/ryuk_/OneDrive/Documents/Proyecto de Unity/proyecto/.utmp/RelWithDebInfo/324l1c1k/arm64-v8a/CMakeFiles/edit_cache.dir
+C:/Users/ryuk_/OneDrive/Documents/Proyecto de Unity/proyecto/.utmp/RelWithDebInfo/324l1c1k/arm64-v8a/CMakeFiles/rebuild_cache.dir
+C:/Users/ryuk_/OneDrive/Documents/Proyecto de Unity/proyecto/.utmp/RelWithDebInfo/324l1c1k/arm64-v8a/GameActivity/CMakeFiles/game.dir
+C:/Users/ryuk_/OneDrive/Documents/Proyecto de Unity/proyecto/.utmp/RelWithDebInfo/324l1c1k/arm64-v8a/GameActivity/CMakeFiles/edit_cache.dir
+C:/Users/ryuk_/OneDrive/Documents/Proyecto de Unity/proyecto/.utmp/RelWithDebInfo/324l1c1k/arm64-v8a/GameActivity/CMakeFiles/rebuild_cache.dir

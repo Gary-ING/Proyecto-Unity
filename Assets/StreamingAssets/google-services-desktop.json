@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "281017084289",
+    "project_id": "proyecto-unity-f5cca",
+    "storage_bucket": "proyecto-unity-f5cca.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:281017084289:android:063114327d03355541a080",
+        "android_client_info": {
+          "package_name": "com.UnityTechnologies.com.unity.template.urpblank"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAjdnHuftWwk0UvAlqhVAdhukrAt2AXdmY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
