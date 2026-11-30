@@ -1,6 +1,9 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
+using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.Video;
 using UnityEngine.SceneManagement;
@@ -16,6 +19,26 @@ public class EstadioData
     public string nombreEstadio;
     [Tooltip("1 - AzulGol, 2 - BlancoGol, 3 - AzulPara, 4 - BlancoPara")]
     public VideoClip[] videos = new VideoClip[4];
+}
+
+[System.Serializable]
+public class PartidoHistorialItem
+{
+    public string rival;
+    public string resultado;
+}
+
+[System.Serializable]
+public class EquipoHistorialData
+{
+    public string nombreEquipo;
+    public List<PartidoHistorialItem> ultimosCinco = new List<PartidoHistorialItem>();
+}
+
+[System.Serializable]
+public class HistorialEquiposWebResponse
+{
+    public List<EquipoHistorialData> equipos = new List<EquipoHistorialData>();
 }
 
 [System.Serializable]
@@ -35,6 +58,14 @@ public class GeminiResponse { public GeminiCandidate[] candidates; }
 
 public class ControladorPartidoVR : MonoBehaviour
 {
+    private struct EscenarioAleatorioResultado
+    {
+        public int indiceEstadio;
+        public int indiceAzul;
+        public int indiceBlanco;
+        public List<int> secuenciaVideos;
+    }
+
     [Header("1. Estadios y Equipos")]
     public EstadioData[] estadios; // Pon tamaño 5 en el Inspector
     public string[] nombresEquipos = { "Alemania", "Brasil", "Inglaterra", "Japón", "México" };
@@ -78,7 +109,8 @@ public class ControladorPartidoVR : MonoBehaviour
     public float pausaAntesDePodios = 0.5f;      // Espera tras llegar a su lugar
 
     [Header("6. Firebase Firestore e Historial")]
-    public TextMeshProUGUI txtHistorialApuestas; // Opcional: muestra el historial en algún panel
+    public TextMeshProUGUI txtHistorialApuestas; // Muestra el historial de apuestas del usuario
+    public bool usarFirestoreEnAndroid = true;
 
     [Header("7. Asistente NPC (Gemini API)")]
     [Tooltip("Pega aquí tu API Key de Google AI Studio / Gemini")]
@@ -86,6 +118,10 @@ public class ControladorPartidoVR : MonoBehaviour
     public string modeloGemini = "gemini-3.5-flash-lite";
     public TextMeshProUGUI txtConsejoNPC; // Texto del NPC / ayuda para elegir
     public int maxPartidosHistorialNPC = 5;
+
+    [Header("8. Historial Web (Compañero)")]
+    public string urlHistorialEquiposWeb = ""; // Pega aquí la URL del JSON de tu compañero
+    private const string PREF_HISTORIAL_WEB_CACHE = "VR_HistorialEquiposWeb_Cache";
 
     private bool consultandoGemini = false;
 
@@ -120,7 +156,7 @@ public class ControladorPartidoVR : MonoBehaviour
     private EstadioData estadioElegido;
     private string equipoAzul;
     private string equipoBlanco;
-    private List<int> secuenciaOculta = new List<int>(); // Guarda índices 0, 1, 2 o 3
+    private List<int> secuenciaOculta = new List<int>(); // Guarda índices 0, 1, 2 o 3 (correspondientes a videos 1..4)
     private int indiceVideoActual = 0;
 
     private int golesAzul = 0;
@@ -145,29 +181,10 @@ public class ControladorPartidoVR : MonoBehaviour
             }
         }
 
-        // 1. Elegir estadio y equipos al azar
-        SeleccionarEstadioYEquipos();
+        // 1. Generar escenario y secuencia de videos en hilo secundario, y luego preparar video e historiales
+        StartCoroutine(InicializarEscenarioEnHiloSecundarioCoroutine());
 
-        // 2. Generar secuencia secreta de 6 videos
-        GenerarSecuenciaSecreta();
-
-        // 3. Precargar el primer video y pausarlo en un frame visible
-        if (videoPlayer != null && estadioElegido != null &&
-            estadioElegido.videos != null && estadioElegido.videos.Length > secuenciaOculta[0])
-        {
-            videoPlayer.loopPointReached += AlTerminarVideo;
-            videoPlayer.clip = estadioElegido.videos[secuenciaOculta[0]];
-            videoPlayer.isLooping = false;
-            videoPlayer.prepareCompleted += (vp) =>
-            {
-                vp.time = 0.2f; // Salta cualquier frame vacío o negro al inicio
-                vp.Play();
-                StartCoroutine(PausarCuandoSeVea(vp));
-            };
-            videoPlayer.Prepare();
-        }
-
-        // 4. Inicializa identidad local y sincroniza con Firestore
+        // 2. Inicializa identidad local y sincroniza con Firestore
         InicializarUsuarioYFirestore();
     }
 
@@ -179,14 +196,248 @@ public class ControladorPartidoVR : MonoBehaviour
         }
     }
 
+    private IEnumerator InicializarEscenarioEnHiloSecundarioCoroutine()
+    {
+        int cantidadEstadios = estadios != null ? estadios.Length : 0;
+        int cantidadEquipos = nombresEquipos != null ? nombresEquipos.Length : 0;
+        int cantidadVideos = Math.Max(1, totalVideosPorPartido);
+
+        Task<EscenarioAleatorioResultado> tareaAleatoria = Task.Run(() =>
+            GenerarEscenarioYSecuenciaEnHilo(cantidadEstadios, cantidadEquipos, cantidadVideos)
+        );
+
+        while (!tareaAleatoria.IsCompleted)
+        {
+            yield return null;
+        }
+
+        if (tareaAleatoria.IsFaulted || tareaAleatoria.IsCanceled)
+        {
+            Debug.LogWarning("Error en hilo secundario de aleatoriedad: " + tareaAleatoria.Exception?.GetBaseException().Message);
+            AplicarEscenarioFallbackMainThread();
+        }
+        else
+        {
+            AplicarResultadoEscenarioMainThread(tareaAleatoria.Result);
+        }
+
+        // Cargar historiales de los equipos elegidos desde web/caché
+        CargarHistorialesEquiposActuales();
+
+        // Precargar el primer video y pausarlo en un frame visible
+        PrepararPrimerVideoEnPausa();
+    }
+
+    private EscenarioAleatorioResultado GenerarEscenarioYSecuenciaEnHilo(int cantidadEstadios, int cantidadEquipos, int cantidadVideos)
+    {
+        System.Random rng = new System.Random(Guid.NewGuid().GetHashCode());
+
+        int idxEstadio = cantidadEstadios > 0 ? rng.Next(0, cantidadEstadios) : -1;
+
+        int idxAzul = -1;
+        int idxBlanco = -1;
+        if (cantidadEquipos >= 2)
+        {
+            idxAzul = rng.Next(0, cantidadEquipos);
+            do
+            {
+                idxBlanco = rng.Next(0, cantidadEquipos);
+            } while (idxBlanco == idxAzul);
+        }
+        else if (cantidadEquipos == 1)
+        {
+            idxAzul = 0;
+            idxBlanco = 0;
+        }
+
+        // Selecciona 'cantidadVideos' (ej. 6) videos al azar del 1 al 4 -> índices internos 0..3
+        List<int> secuencia = new List<int>(cantidadVideos);
+        for (int i = 0; i < cantidadVideos; i++)
+        {
+            int videoDelUnoAlCuatro = rng.Next(1, 5); // 1, 2, 3 o 4
+            secuencia.Add(videoDelUnoAlCuatro - 1);   // 0, 1, 2 o 3
+        }
+
+        return new EscenarioAleatorioResultado
+        {
+            indiceEstadio = idxEstadio,
+            indiceAzul = idxAzul,
+            indiceBlanco = idxBlanco,
+            secuenciaVideos = secuencia
+        };
+    }
+
+    private void AplicarResultadoEscenarioMainThread(EscenarioAleatorioResultado resultado)
+    {
+        if (estadios != null && resultado.indiceEstadio >= 0 && resultado.indiceEstadio < estadios.Length)
+        {
+            estadioElegido = estadios[resultado.indiceEstadio];
+        }
+        else
+        {
+            estadioElegido = null;
+        }
+
+        if (nombresEquipos != null && nombresEquipos.Length > 0)
+        {
+            int idxAzul = Mathf.Clamp(resultado.indiceAzul, 0, nombresEquipos.Length - 1);
+            int idxBlanco = Mathf.Clamp(resultado.indiceBlanco, 0, nombresEquipos.Length - 1);
+            equipoAzul = nombresEquipos[idxAzul];
+            equipoBlanco = nombresEquipos[idxBlanco];
+        }
+        else
+        {
+            equipoAzul = "Equipo Azul";
+            equipoBlanco = "Equipo Blanco";
+        }
+
+        secuenciaOculta.Clear();
+        if (resultado.secuenciaVideos != null)
+        {
+            secuenciaOculta.AddRange(resultado.secuenciaVideos);
+        }
+
+        ActualizarTextosEscenarioEnUI();
+    }
+
+    private void AplicarEscenarioFallbackMainThread()
+    {
+        if (estadios != null && estadios.Length > 0)
+            estadioElegido = estadios[0];
+
+        if (nombresEquipos != null && nombresEquipos.Length >= 2)
+        {
+            equipoAzul = nombresEquipos[0];
+            equipoBlanco = nombresEquipos[1];
+        }
+
+        secuenciaOculta.Clear();
+        for (int i = 0; i < Math.Max(1, totalVideosPorPartido); i++)
+        {
+            secuenciaOculta.Add(i % 4);
+        }
+
+        ActualizarTextosEscenarioEnUI();
+    }
+
+    private void ActualizarTextosEscenarioEnUI()
+    {
+        if (txtEstadio != null && estadioElegido != null)
+            txtEstadio.text = "Estadio: " + estadioElegido.nombreEstadio;
+
+        if (txtEnfrentamiento != null)
+            txtEnfrentamiento.text = $"<color=#38B6FF>{equipoAzul}</color>  VS  <color=#FFFFFF>{equipoBlanco}</color>";
+
+        if (txtConsejoNPC != null)
+            txtConsejoNPC.text = $"¿Ayuda para elegir entre {equipoAzul} y {equipoBlanco}?";
+    }
+
+    private void PrepararPrimerVideoEnPausa()
+    {
+        if (videoPlayer != null && estadioElegido != null &&
+            estadioElegido.videos != null && estadioElegido.videos.Length > 0 &&
+            secuenciaOculta.Count > 0)
+        {
+            int idxClip = Mathf.Clamp(secuenciaOculta[0], 0, estadioElegido.videos.Length - 1);
+            if (estadioElegido.videos[idxClip] != null)
+            {
+                videoPlayer.loopPointReached -= AlTerminarVideo;
+                videoPlayer.loopPointReached += AlTerminarVideo;
+                videoPlayer.clip = estadioElegido.videos[idxClip];
+                videoPlayer.isLooping = false;
+                videoPlayer.prepareCompleted += (vp) =>
+                {
+                    vp.time = 0.2f; // Salta cualquier frame vacío o negro al inicio
+                    vp.Play();
+                    StartCoroutine(PausarCuandoSeVea(vp));
+                };
+                videoPlayer.Prepare();
+            }
+        }
+    }
+
+    private IEnumerator CargarHistorialEquiposDesdeWebCoroutine()
+    {
+        if (string.IsNullOrWhiteSpace(urlHistorialEquiposWeb))
+        {
+            if (PlayerPrefs.HasKey(PREF_HISTORIAL_WEB_CACHE))
+                ProcesarJsonHistorialEquipos(PlayerPrefs.GetString(PREF_HISTORIAL_WEB_CACHE));
+            yield break;
+        }
+
+        using (UnityWebRequest request = UnityWebRequest.Get(urlHistorialEquiposWeb.Trim()))
+        {
+            request.timeout = 10;
+            yield return request.SendWebRequest();
+
+            if (request.result == UnityWebRequest.Result.Success && !string.IsNullOrWhiteSpace(request.downloadHandler.text))
+            {
+                string json = request.downloadHandler.text;
+                PlayerPrefs.SetString(PREF_HISTORIAL_WEB_CACHE, json);
+                PlayerPrefs.Save();
+                ProcesarJsonHistorialEquipos(json);
+            }
+            else if (PlayerPrefs.HasKey(PREF_HISTORIAL_WEB_CACHE))
+            {
+                ProcesarJsonHistorialEquipos(PlayerPrefs.GetString(PREF_HISTORIAL_WEB_CACHE));
+            }
+        }
+    }
+
+    private void ProcesarJsonHistorialEquipos(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return;
+
+        try
+        {
+            HistorialEquiposWebResponse data = JsonUtility.FromJson<HistorialEquiposWebResponse>(json);
+            if (data == null || data.equipos == null) return;
+
+            foreach (EquipoHistorialData eq in data.equipos)
+            {
+                if (eq == null || string.IsNullOrWhiteSpace(eq.nombreEquipo)) continue;
+
+                List<string> lineas = new List<string>();
+                if (eq.ultimosCinco != null)
+                {
+                    int limite = Math.Min(5, eq.ultimosCinco.Count);
+                    for (int i = 0; i < limite; i++)
+                    {
+                        PartidoHistorialItem item = eq.ultimosCinco[i];
+                        if (item != null)
+                            lineas.Add($"vs {item.rival}: {item.resultado}");
+                    }
+                }
+
+                string clave = NormalizarClaveEquipo(eq.nombreEquipo);
+                if (!string.IsNullOrEmpty(clave) && lineas.Count > 0)
+                {
+                    historialEquiposCache[clave] = lineas;
+                }
+            }
+
+            RefrescarTextosEquiposEnUI();
+        }
+        catch (Exception e)
+        {
+            Debug.LogWarning("Error al parsear JSON de historial web: " + e.Message);
+        }
+    }
+
     private void CargarHistorialesEquiposActuales()
     {
         RefrescarTextosEquiposEnUI();
 
-        if (!firestoreListo || db == null) return;
+        string claveAzul = NormalizarClaveEquipo(equipoAzul);
+        string claveBlanco = NormalizarClaveEquipo(equipoBlanco);
 
-        AsegurarYLeerEquipoEnFirestore(equipoAzul);
-        AsegurarYLeerEquipoEnFirestore(equipoBlanco);
+        bool faltaAzul = string.IsNullOrEmpty(claveAzul) || !historialEquiposCache.ContainsKey(claveAzul);
+        bool faltaBlanco = string.IsNullOrEmpty(claveBlanco) || !historialEquiposCache.ContainsKey(claveBlanco);
+
+        if (faltaAzul || faltaBlanco)
+        {
+            StartCoroutine(CargarHistorialEquiposDesdeWebCoroutine());
+        }
     }
 
     private void RefrescarTextosEquiposEnUI()
@@ -198,82 +449,40 @@ public class ControladorPartidoVR : MonoBehaviour
             txtHistorialEquipoDerecho.text = FormatearHistorialEquipo(equipoBlanco);
     }
 
-    private void AsegurarYLeerEquipoEnFirestore(string nombreEquipo)
+    private string NormalizarClaveEquipo(string nombreEquipo)
     {
-        if (string.IsNullOrWhiteSpace(nombreEquipo) || !firestoreListo || db == null) return;
+        if (string.IsNullOrWhiteSpace(nombreEquipo))
+            return string.Empty;
 
-        DocumentReference docRef = db.Collection("Equipos").Document(nombreEquipo);
+        string limpio = nombreEquipo.Trim().ToLowerInvariant().Normalize(NormalizationForm.FormD);
+        StringBuilder sb = new StringBuilder(limpio.Length);
 
-        docRef.GetSnapshotAsync().ContinueWithOnMainThread(task =>
+        foreach (char c in limpio)
         {
-            if (task.IsFaulted || task.IsCanceled)
+            UnicodeCategory categoria = CharUnicodeInfo.GetUnicodeCategory(c);
+            if (categoria != UnicodeCategory.NonSpacingMark)
             {
-                RefrescarTextosEquiposEnUI();
-                return;
+                sb.Append(c);
             }
-
-            List<string> lista = new List<string>();
-
-            if (!task.Result.Exists)
-            {
-                // Crea historial base inicial si el país aún no existe en la colección Equipos
-                lista.AddRange(CrearHistorialBaseEquipo(nombreEquipo));
-                historialEquiposCache[nombreEquipo] = lista;
-
-                Dictionary<string, object> nuevoDoc = new Dictionary<string, object>
-                {
-                    { "nombreEquipo", nombreEquipo },
-                    { "historial", lista },
-                    { "ultimaActualizacion", FieldValue.ServerTimestamp }
-                };
-
-                docRef.SetAsync(nuevoDoc, SetOptions.MergeAll);
-            }
-            else
-            {
-                var datos = task.Result.ToDictionary();
-                if (datos != null && datos.ContainsKey("historial") && datos["historial"] is IEnumerable<object> rawItems)
-                {
-                    foreach (object item in rawItems)
-                    {
-                        if (item != null && !string.IsNullOrWhiteSpace(item.ToString()))
-                            lista.Add(item.ToString());
-                    }
-                }
-
-                if (lista.Count == 0)
-                    lista.AddRange(CrearHistorialBaseEquipo(nombreEquipo));
-
-                historialEquiposCache[nombreEquipo] = lista;
-            }
-
-            RefrescarTextosEquiposEnUI();
-        });
-    }
-
-    private List<string> CrearHistorialBaseEquipo(string equipo)
-    {
-        List<string> baseHist = new List<string>();
-        foreach (string rival in nombresEquipos)
-        {
-            if (rival == equipo) continue;
-            string resultadoSimulado = (UnityEngine.Random.Range(0, 2) == 0) ? "Ganó" : "Perdió";
-            baseHist.Add($"vs {rival}: {resultadoSimulado}");
         }
-        return baseHist;
+
+        return sb.ToString().Normalize(NormalizationForm.FormC);
     }
 
     private string FormatearHistorialEquipo(string nombreEquipo)
     {
         if (string.IsNullOrWhiteSpace(nombreEquipo)) return "";
 
-        System.Text.StringBuilder sb = new System.Text.StringBuilder();
+        StringBuilder sb = new StringBuilder();
         sb.AppendLine($"Historial {nombreEquipo}");
 
-        if (historialEquiposCache.TryGetValue(nombreEquipo, out List<string> lista) && lista.Count > 0)
+        string clave = NormalizarClaveEquipo(nombreEquipo);
+        if (!string.IsNullOrEmpty(clave) &&
+            historialEquiposCache.TryGetValue(clave, out List<string> lista) &&
+            lista.Count > 0)
         {
-            int inicio = Math.Max(0, lista.Count - 5);
-            for (int i = lista.Count - 1; i >= inicio; i--)
+            int limite = Math.Min(5, lista.Count);
+            for (int i = 0; i < limite; i++)
             {
                 sb.AppendLine($"• {lista[i]}");
             }
@@ -308,12 +517,17 @@ public class ControladorPartidoVR : MonoBehaviour
         if (string.IsNullOrWhiteSpace(nombreEquipo))
             return "Sin datos";
 
-        if (!historialEquiposCache.TryGetValue(nombreEquipo, out List<string> lista) || lista == null || lista.Count == 0)
+        string clave = NormalizarClaveEquipo(nombreEquipo);
+        if (string.IsNullOrEmpty(clave) ||
+            !historialEquiposCache.TryGetValue(clave, out List<string> lista) ||
+            lista == null || lista.Count == 0)
+        {
             return "Sin historial reciente registrado";
+        }
 
-        int inicio = Math.Max(0, lista.Count - cantidad);
-        List<string> ultimos = new List<string>();
-        for (int i = lista.Count - 1; i >= inicio; i--)
+        int limite = Math.Min(Math.Max(0, cantidad), lista.Count);
+        List<string> ultimos = new List<string>(limite);
+        for (int i = 0; i < limite; i++)
         {
             ultimos.Add(lista[i]);
         }
@@ -328,12 +542,12 @@ public class ControladorPartidoVR : MonoBehaviour
         string histBlanco = ObtenerUltimosPartidosTexto(equipoBlanco, maxPartidosHistorialNPC);
 
         string prompt =
-                    $"Responde en UNA sola oración corta (máximo 18 palabras), en español, sin comillas ni asteriscos. " +
-                    $"Empieza con 'Hola viajero, yo recomendaría ' seguido del equipo o 'Empate' y un motivo breve de su historial reciente. " +
-                    $"Ejemplo de estilo: Hola viajero, yo recomendaría Alemania porque le ganó a Inglaterra hace poco. " +
-                    $"Partido: {equipoAzul} vs {equipoBlanco}. " +
-                    $"Historial {equipoAzul}: {histAzul}. " +
-                    $"Historial {equipoBlanco}: {histBlanco}.";
+            $"Responde en UNA sola oración corta (máximo 18 palabras), en español, sin comillas ni asteriscos. " +
+            $"Empieza con 'Hola viajero, yo recomendaría ' seguido del equipo o 'Empate' y un motivo breve de su historial reciente. " +
+            $"Ejemplo de estilo: Hola viajero, yo recomendaría Alemania porque le ganó a Inglaterra hace poco. " +
+            $"Partido: {equipoAzul} vs {equipoBlanco}. " +
+            $"Historial {equipoAzul}: {histAzul}. " +
+            $"Historial {equipoBlanco}: {histBlanco}.";
 
         string url = $"https://generativelanguage.googleapis.com/v1beta/models/{modeloGemini}:generateContent?key={geminiApiKey.Trim()}";
 
@@ -349,17 +563,17 @@ public class ControladorPartidoVR : MonoBehaviour
         };
 
         string jsonBody = JsonUtility.ToJson(payload);
-        byte[] bodyRaw = System.Text.Encoding.UTF8.GetBytes(jsonBody);
+        byte[] bodyRaw = Encoding.UTF8.GetBytes(jsonBody);
 
-        using (UnityEngine.Networking.UnityWebRequest request = new UnityEngine.Networking.UnityWebRequest(url, "POST"))
+        using (UnityWebRequest request = new UnityWebRequest(url, "POST"))
         {
-            request.uploadHandler = new UnityEngine.Networking.UploadHandlerRaw(bodyRaw);
-            request.downloadHandler = new UnityEngine.Networking.DownloadHandlerBuffer();
+            request.uploadHandler = new UploadHandlerRaw(bodyRaw);
+            request.downloadHandler = new DownloadHandlerBuffer();
             request.SetRequestHeader("Content-Type", "application/json");
 
             yield return request.SendWebRequest();
 
-            if (request.result != UnityEngine.Networking.UnityWebRequest.Result.Success)
+            if (request.result != UnityWebRequest.Result.Success)
             {
                 Debug.LogWarning("Error al consultar Gemini: " + request.error + " | " + request.downloadHandler.text);
                 if (txtConsejoNPC != null)
@@ -402,43 +616,7 @@ public class ControladorPartidoVR : MonoBehaviour
 
     private void RegistrarResultadoEnEquiposFirestore(int golesA, int golesB)
     {
-        string resAzul = golesA > golesB ? "Ganó" : (golesA < golesB ? "Perdió" : "Empató");
-        string resBlanco = golesB > golesA ? "Ganó" : (golesB < golesA ? "Perdió" : "Empató");
-
-        string entradaAzul = $"vs {equipoBlanco}: {resAzul}";
-        string entradaBlanco = $"vs {equipoAzul}: {resBlanco}";
-
-        AgregarEntradaCacheYFirestore(equipoAzul, entradaAzul);
-        AgregarEntradaCacheYFirestore(equipoBlanco, entradaBlanco);
-        RefrescarTextosEquiposEnUI();
-    }
-
-    private void AgregarEntradaCacheYFirestore(string nombreEquipo, string entrada)
-    {
-        if (string.IsNullOrWhiteSpace(nombreEquipo)) return;
-
-        if (!historialEquiposCache.ContainsKey(nombreEquipo))
-            historialEquiposCache[nombreEquipo] = new List<string>();
-
-        historialEquiposCache[nombreEquipo].Add(entrada);
-
-        if (firestoreListo && db != null)
-        {
-            DocumentReference docRef = db.Collection("Equipos").Document(nombreEquipo);
-            Dictionary<string, object> updateData = new Dictionary<string, object>
-            {
-                { "nombreEquipo", nombreEquipo },
-                { "historial", FieldValue.ArrayUnion(entrada) },
-                { "ultimaActualizacion", FieldValue.ServerTimestamp }
-            };
-
-            docRef.SetAsync(updateData, SetOptions.MergeAll)
-                .ContinueWithOnMainThread(t =>
-                {
-                    if (t.IsFaulted)
-                        Debug.LogWarning($"No se pudo actualizar historial de {nombreEquipo}: " + t.Exception?.Message);
-                });
-        }
+        // El historial de 5 partidos por equipo se mantiene fijo desde la fuente web.
     }
 
     private void CargarPodioUsuarios()
@@ -447,7 +625,7 @@ public class ControladorPartidoVR : MonoBehaviour
 
         if (!firestoreListo || db == null)
         {
-            txtPodioUsuarios.text = "Podio de usuarios\nSin conexión a Firestore";
+            txtPodioUsuarios.text = "Podio de usuarios\nCargando Firestore...";
             return;
         }
 
@@ -483,7 +661,7 @@ public class ControladorPartidoVR : MonoBehaviour
 
             rankingUsuarios.Sort((a, b) => b.dinero.CompareTo(a.dinero));
 
-            System.Text.StringBuilder sb = new System.Text.StringBuilder();
+            StringBuilder sb = new StringBuilder();
             sb.AppendLine("Podio de usuarios");
             sb.AppendLine("Puesto | Usuario | Saldo");
 
@@ -551,7 +729,7 @@ public class ControladorPartidoVR : MonoBehaviour
 
         if (!firestoreListo || db == null)
         {
-            txtEstadiosMasAciertos.text = "Estadios con más aciertos\nSin conexión a Firestore";
+            txtEstadiosMasAciertos.text = "Estadios con más aciertos\nCargando Firestore...";
             return;
         }
 
@@ -587,7 +765,7 @@ public class ControladorPartidoVR : MonoBehaviour
 
             ranking.Sort((a, b) => b.aciertos.CompareTo(a.aciertos));
 
-            System.Text.StringBuilder sb = new System.Text.StringBuilder();
+            StringBuilder sb = new StringBuilder();
             sb.AppendLine("Estadios con más aciertos");
             sb.AppendLine("Estadio | Aciertos");
 
@@ -668,6 +846,12 @@ public class ControladorPartidoVR : MonoBehaviour
         ActualizarUIApuestaYSaldo();
         ActualizarTextoHistorialUI();
         RefrescarTextosEquiposEnUI();
+
+        if (!usarFirestoreEnAndroid)
+        {
+            firestoreListo = false;
+            return;
+        }
 
         FirebaseApp.CheckAndFixDependenciesAsync().ContinueWithOnMainThread(task =>
         {
@@ -864,42 +1048,6 @@ public class ControladorPartidoVR : MonoBehaviour
         }
     }
 
-    void SeleccionarEstadioYEquipos()
-    {
-        if (estadios != null && estadios.Length > 0)
-            estadioElegido = estadios[UnityEngine.Random.Range(0, estadios.Length)];
-
-        int idxAzul = UnityEngine.Random.Range(0, nombresEquipos.Length);
-        int idxBlanco;
-        do
-        {
-            idxBlanco = UnityEngine.Random.Range(0, nombresEquipos.Length);
-        } while (idxBlanco == idxAzul);
-
-        equipoAzul = nombresEquipos[idxAzul];
-        equipoBlanco = nombresEquipos[idxBlanco];
-        CargarHistorialesEquiposActuales();
-
-        if (txtEstadio != null && estadioElegido != null)
-            txtEstadio.text = "Estadio: " + estadioElegido.nombreEstadio;
-
-        if (txtEnfrentamiento != null)
-            txtEnfrentamiento.text = $"<color=#38B6FF>{equipoAzul}</color>  VS  <color=#FFFFFF>{equipoBlanco}</color>";
-
-        if (txtConsejoNPC != null)
-            txtConsejoNPC.text = $"¿Ayuda para elegir entre {equipoAzul} y {equipoBlanco}?";
-    }
-
-    void GenerarSecuenciaSecreta()
-    {
-        secuenciaOculta.Clear();
-        for (int i = 0; i < totalVideosPorPartido; i++)
-        {
-            int videoAzar = UnityEngine.Random.Range(0, 4);
-            secuenciaOculta.Add(videoAzar);
-        }
-    }
-
     public void SeleccionarApuestaAzul()
     {
         apuestaJugador = 0;
@@ -937,7 +1085,7 @@ public class ControladorPartidoVR : MonoBehaviour
             return;
         }
 
-        if (partidoEnCurso) return;
+        if (partidoEnCurso || secuenciaOculta == null || secuenciaOculta.Count == 0) return;
 
         // Descuenta el monto apostado una sola vez al iniciar
         saldo -= apuestaActual;
@@ -959,13 +1107,21 @@ public class ControladorPartidoVR : MonoBehaviour
         if (audioSource != null && sonidoInicioPartido != null)
             audioSource.PlayOneShot(sonidoInicioPartido);
 
-        if (videoPlayer != null)
-            videoPlayer.Play();
+        if (videoPlayer != null && estadioElegido != null &&
+            estadioElegido.videos != null && estadioElegido.videos.Length > 0)
+        {
+            int idxClip = Mathf.Clamp(secuenciaOculta[0], 0, estadioElegido.videos.Length - 1);
+            if (estadioElegido.videos[idxClip] != null)
+            {
+                videoPlayer.clip = estadioElegido.videos[idxClip];
+                videoPlayer.Play();
+            }
+        }
     }
 
     void AlTerminarVideo(VideoPlayer vp)
     {
-        if (!partidoEnCurso) return;
+        if (!partidoEnCurso || secuenciaOculta == null || indiceVideoActual >= secuenciaOculta.Count) return;
 
         int tipoVideo = secuenciaOculta[indiceVideoActual];
         if (tipoVideo == 0) golesAzul++;
@@ -974,17 +1130,21 @@ public class ControladorPartidoVR : MonoBehaviour
 
         indiceVideoActual++;
 
-        if (indiceVideoActual < secuenciaOculta.Count)
+        if (indiceVideoActual < secuenciaOculta.Count &&
+            estadioElegido != null && estadioElegido.videos != null && estadioElegido.videos.Length > 0)
         {
-            videoPlayer.clip = estadioElegido.videos[secuenciaOculta[indiceVideoActual]];
-            videoPlayer.Play();
+            int idxClip = Mathf.Clamp(secuenciaOculta[indiceVideoActual], 0, estadioElegido.videos.Length - 1);
+            if (estadioElegido.videos[idxClip] != null)
+            {
+                videoPlayer.clip = estadioElegido.videos[idxClip];
+                videoPlayer.Play();
+                return;
+            }
         }
-        else
-        {
-            partidoEnCurso = false;
-            videoPlayer.Pause();
-            StartCoroutine(SecuenciaFinDePartido());
-        }
+
+        partidoEnCurso = false;
+        if (videoPlayer != null) videoPlayer.Pause();
+        StartCoroutine(SecuenciaFinDePartido());
     }
 
     void ActualizarTextoMarcador()
