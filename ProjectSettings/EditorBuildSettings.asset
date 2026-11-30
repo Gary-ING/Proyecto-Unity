@@ -17,10 +17,10 @@ EditorBuildSettings:
   - enabled: 1
     path: Assets/Scenes/PruebaEscenarioVideosRandom.unity
     guid: eb31d06b4937b7544bc2290fe3a5daaa
-  - enabled: 1
+  - enabled: 0
     path: Assets/Scenes/QuinielaLEGO.unity
     guid: e2088c93f065ed44e97e06d69c5105c8
-  - enabled: 1
+  - enabled: 0
     path: Assets/Samples/Google Cardboard XR Plugin for Unity/1.36.0/Hello Cardboard/Scenes/HelloCardboard.unity
     guid: 03c48c5e809944fa4afcae9973709f26
   m_configObjects:

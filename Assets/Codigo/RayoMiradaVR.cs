@@ -5,7 +5,7 @@ public class RayoMiradaVR : MonoBehaviour
     public float distanciaMaxima = 1000f;
     public LayerMask capaInteractiva;
 
-    private BotonMiradaVR botonActual = null;
+    public BotonMiradaVR BotonActual { get; private set; } = null;
 
     void Update()
     {
@@ -16,23 +16,23 @@ public class RayoMiradaVR : MonoBehaviour
         {
             BotonMiradaVR boton = golpe.collider.GetComponent<BotonMiradaVR>();
 
-            if (boton != botonActual)
+            if (boton != BotonActual)
             {
-                if (botonActual != null)
-                    botonActual.OnPointerExit();
+                if (BotonActual != null)
+                    BotonActual.OnPointerExit();
 
-                botonActual = boton;
+                BotonActual = boton;
 
-                if (botonActual != null)
-                    botonActual.OnPointerEnter();
+                if (BotonActual != null)
+                    BotonActual.OnPointerEnter();
             }
         }
         else
         {
-            if (botonActual != null)
+            if (BotonActual != null)
             {
-                botonActual.OnPointerExit();
-                botonActual = null;
+                BotonActual.OnPointerExit();
+                BotonActual = null;
             }
         }
     }
