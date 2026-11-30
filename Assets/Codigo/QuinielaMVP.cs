@@ -70,11 +70,14 @@ public class QuinielaMVP : MonoBehaviour
     [Header("Video del Estadio (Opcional)")]
     public VideoPlayer videoEstadio;
 
-    // Constantes fijas: Unity no las puede sobrescribir desde el Inspector
+    // Constantes fijas para las rutas y el modelo activo de Groq
     private const string URL_ESTADISTICAS = "https://gary-ing.github.io/quiniela-stats/estadisticas.json";
     private const string URL_GROQ_API = "https://api.groq.com/openai/v1/chat/completions";
     private const string MODELO_IA = "openai/gpt-oss-120b";
-    private const string API_KEY_GROQ = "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";
+
+    // Campo visible en el Inspector para no exponer la clave en GitHub
+    [Header("Configuración de API IA")]
+    [SerializeField] private string apiKey = "";
 
     // Variables de juego
     private int saldo = 5000;
@@ -308,10 +311,20 @@ public class QuinielaMVP : MonoBehaviour
             }
         }
 
-        // Paso 2: Enviar datos a la API de Groq para análisis técnico (sanitizando caracteres)
+        // Paso 2: Verificar que la API Key esté configurada en el Inspector
         PartidoInfo actual = partidos[indicePartido];
-        string statsLimpias = actual.estadisticas.Replace("\"", "'").Replace("\n", " ").Replace("\r", " ");
 
+        if (string.IsNullOrWhiteSpace(apiKey))
+        {
+            Debug.LogWarning("Falta pegar la API Key de Groq en el Inspector.");
+            string favorito = actual.probabilidadLocal >= 50 ? actual.equipoLocal : actual.equipoVisita;
+            if (txtRespuestaIAYPodio != null)
+                txtRespuestaIAYPodio.text = $"IA (Respaldo): Estadísticamente {favorito} tiene mayor ventaja.";
+            yield break;
+        }
+
+        // Paso 3: Enviar datos a la API de Groq para análisis técnico (sanitizando caracteres)
+        string statsLimpias = actual.estadisticas.Replace("\"", "'").Replace("\n", " ").Replace("\r", " ");
         string prompt = $"Analiza estos datos para {actual.equipoLocal} vs {actual.equipoVisita}: {statsLimpias}. Da una recomendacion en maximo 18 palabras.";
 
         var payload = new ChatRequest
@@ -333,7 +346,7 @@ public class QuinielaMVP : MonoBehaviour
             request.uploadHandler = new UploadHandlerRaw(bodyRaw);
             request.downloadHandler = new DownloadHandlerBuffer();
             request.SetRequestHeader("Content-Type", "application/json");
-            request.SetRequestHeader("Authorization", "Bearer " + API_KEY_GROQ);
+            request.SetRequestHeader("Authorization", "Bearer " + apiKey.Trim());
             request.timeout = 8;
 
             yield return request.SendWebRequest();
