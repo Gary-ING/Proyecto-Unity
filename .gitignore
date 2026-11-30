@@ -1,0 +1,18 @@
+/[Ll]ibrary/
+/[Tt]emp/
+/[Oo]bj/
+/[Bb]uild/
+/[Bb]uilds/
+/[Ll]ogs/
+/[Uu]ser[Ss]ettings/
+/[Mm]emoryCaptures/
+
+# Archivos de Visual Studio / Rider
+*.csproj
+*.unityproj
+*.sln
+*.userprefs
+.vs/
+.idea/Prueba1.apk 
+Prueba1.apk 
+Prueba1.apk 
