@@ -9,6 +9,15 @@ EditorBuildSettings:
     path: Assets/Scenes/SampleScene.unity
     guid: 99c9720ab356a0642a771bea13969a05
   - enabled: 1
+    path: Assets/Scenes/MenuInicial.unity
+    guid: 2f53d9bb4fdedff4facc29f804fcaecb
+  - enabled: 1
+    path: Assets/Scenes/IntroVideos.unity
+    guid: ef5a3bd7125c0f64b9dc4d67d7ea94cd
+  - enabled: 1
+    path: Assets/Scenes/PruebaEscenarioVideosRandom.unity
+    guid: eb31d06b4937b7544bc2290fe3a5daaa
+  - enabled: 1
     path: Assets/Scenes/QuinielaLEGO.unity
     guid: e2088c93f065ed44e97e06d69c5105c8
   - enabled: 1
